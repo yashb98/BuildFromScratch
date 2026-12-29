@@ -1,6 +1,6 @@
 # BuildFromScratch
 
-I rebuilt SmolLM2-135M and Qwen3-0.6B in PyTorch, one file per model. I loaded the same weights into my code and the Hugging Face reference, then compared the scores for every possible next token.
+I rebuilt SmolLM2-135M and Qwen3-0.6B in PyTorch, one file per model. To check inference correctness, I loaded the same weights into my code and the Hugging Face reference, then compared the scores for every possible next token.
 
 [Run the checks](#quickstart) · [Training studies](#qwen3-training-studies) · [Qwen3 experiments](Qwen3-0.6B/README.md) · [Study PDF](research/papers/qwen3-0.6b-study/qwen3-0.6b-study.pdf)
 
@@ -17,7 +17,7 @@ On the prompt `The capital of France is`, the largest absolute difference betwee
 was `4.72e-05`. The largest difference in the intermediate hidden states was
 `1.95e-03` at layer 14. The Qwen3 result above covers CPU only.
 
-The verification scripts require a difference below `1e-3` and the same top token. This allows small numerical differences on other runs.
+Both scripts require a maximum logit difference below `1e-3` and the same top token. That threshold applies to final logits. The intermediate values above come from a separate layer-by-layer comparison.
 
 ## Qwen3 training studies
 
@@ -26,165 +26,128 @@ I trained Qwen3 from random weights and changed the architecture, optimiser, dat
 | Study | Main observation |
 | --- | --- |
 | [Reproduction](Qwen3-0.6B/experiments/2026-06-16_qwen3-0.6b_eval-faithful) | The faithful model reached 28.65 validation PPL after 1.19B tokens. The released model was evaluated on a different split. |
-| [Architecture and optimiser](Qwen3-0.6B/experiments/2026-06-18_qwen3-0.6b_imu1-deconfound-p1/verdict.json) | The IMU-1 bundle lowered FineWeb-Edu PPL from 28.65 to 23.52 at matched compute. |
-| [Data composition](Qwen3-0.6B/experiments/2026-06-26_qwen3-0.6b_data-mix-composition/verdict.json) | A 50/50 mix retained English performance and about 84% of the gain on code. |
+| [Architecture and optimiser](Qwen3-0.6B/builds/comparison/README.md) | In a single-seed comparison at 1.19B tokens per run, the baseline scored 28.65 PPL and IMU-1 scored 23.52 on the same FineWeb-Edu split. |
+| [Data composition](Qwen3-0.6B/experiments/2026-06-26_qwen3-0.6b_data-mix-composition/verdict.json) | A 50/50 mix of FineWeb-Edu and DCLM-Edu retained WikiText-2 performance and about 84% of the code improvement from switching fully to DCLM-Edu. |
 | [Mid-training](Qwen3-0.6B/experiments/2026-06-30_qwen3-0.6b_midtrain-anneal/verdict.json) | Changing the data mix during learning-rate decay improved code BPB by 0.272 over the control. |
-| [Supervised fine-tuning](Qwen3-0.6B/experiments/2026-06-27_qwen3-0.6b_sft-3seed/reasoning_verdict.json) | On a shared evaluation set, masked and unmasked training differed by only 0.009 PPL. |
+| [Supervised fine-tuning](Qwen3-0.6B/experiments/2026-06-27_qwen3-0.6b_sft-3seed/reasoning_verdict.json) | Masked and unmasked training differed by 0.009 PPL when scored on the same response tokens. |
 | [Reasoning with GRPO](Qwen3-0.6B/experiments/2026-07-02_qwen3-0.6b_grpo-phase2/verdict.json) | After 300 steps, pass@1 showed no clear improvement over the fine-tuned baseline. |
 | [NorMuon and AdamW](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence) | From 42M to 420M tokens, the WikiText-2 gap fell from 0.474 to 0.072 BPB. The code gap levelled off. |
 
 <details>
 <summary>1. Reproduction and evaluation splits</summary>
 
-The faithful Qwen3-0.6B model trained from scratch reaches val PPL
-**28.65** at 1.19B tokens, against **13.40** for the released Base (our own eval of it)
-using **~30,000× less data** (1.19B vs 36T tokens). The implied **2.14×** ratio is
-**cross-cache** — 28.65 was scored on the 1.19B run's val tail, 13.40 on the 131M run's
-tail, and no same-cache score for the released model exists on disk — so read it as
-indicative, not as a measured gap. The earlier 131M-token probe *is* same-cache: 46.31
-vs 13.40 = **3.46×** with ~275,000× less data.
+The faithful model reached **28.65 PPL** after 1.19B tokens. I evaluated the
+released Qwen3-0.6B-Base checkpoint at **13.40 PPL** on the validation split
+from my earlier 131M-token run. Only that earlier run (**46.31 PPL**) used the
+same validation examples as the released checkpoint. Use [the evaluation
+splits](Qwen3-0.6B/README.md#results-so-far) to decide which comparisons are fair.
 
 </details>
 
 <details>
 <summary>2. Architecture and optimiser controls</summary>
 
-A three-build
-experiment (faithful baseline / modernized *IMU-1* bundle / exploratory
-*partial-RoPE*) applies recent 2026 papers at matched compute. The modernized
-**IMU-1 bundle beat the faithful baseline by 17.9%** (FineWeb-Edu PPL **23.52 vs
-28.65**); exploratory partial-RoPE **lost** (0.25 = 29.54; the 0.10 variant died
-incomplete). A two-phase, single-variable, **3-seed, iso-FLOP de-confound** then
-**attributed** the win to **NorMuon** + the IMU-1 architecture modules
-(value-residual / layernorm-scaling / head-gating — each individually significant
-on canonical BPB), with learning-rate schedule and z-loss **not** significant.
-The **NorMuon axis** of that attribution was isolated at a **42M-token** budget (the
-schedule / z-loss / architecture axes ran at **131M tokens per cell**), and that NorMuon
-strand **fades with budget** — the ladder in §7 returns `null`: the wikitext gap falls
-0.474 → 0.072, and while every rung stays individually significant, the OLS-fitted edge at
-the top rung (0.0297) lands inside the 0.0368 noise floor. On code the gap plateaus at
-+0.177 and its fitted edge (0.1255 vs a 0.0463 floor) is still resolved.
+**Full training runs.** At 18,150 steps and roughly 1.19B tokens each, the
+[three completed builds](Qwen3-0.6B/builds/comparison/README.md)
+scored 28.65 (faithful), 23.52 (IMU-1) and 29.54 (partial RoPE, 0.25).
+The **17.9% lower perplexity** for IMU-1 is a single-seed observation.
+The run changed the optimiser, schedule, loss and architecture together.
+The partial-RoPE 0.10 run stopped early and has no final score.
+[Compare the training curves](Qwen3-0.6B/builds/comparison/phaseB_ppl_curves.png).
+
+**Separate ablations.** I then varied individual components and evaluated
+WikiText-2 and Python code in bits per byte. In the [three-seed AdamW study](Qwen3-0.6B/experiments/2026-06-18_qwen3-0.6b_imu1-deconfound-p1/verdict.json)
+at 131M tokens per run, the architecture changes improved both scores. Neither
+the learning-rate schedule nor the extra loss term produced a clear gain.
+The separate [NorMuon comparison](Qwen3-0.6B/experiments/2026-06-16_qwen3_normuon-vs-adamw)
+started at 42M tokens. The two experiments used different training budgets,
+so they cannot assign a percentage of the full-run gain to each component.
 
 </details>
 
 <details>
 <summary>3. Data composition</summary>
 
-A pretraining data-mix curve found a **50/50
-mix** to be best-of-both — it keeps English while capturing ~84% of the code win.
+I compared FineWeb-Edu, DCLM-Edu and an equal mix. Relative to FineWeb-Edu,
+the mix lowered code BPB by about 0.59 while keeping WikiText-2 performance
+close to baseline. The [composition curve](Qwen3-0.6B/experiments/2026-06-26_qwen3-0.6b_data-mix-composition/plots/composition_curve.png)
+shows the trade-off across the three training sets.
 
 </details>
 
 <details>
 <summary>4. Mid-training and context length</summary>
 
-The stage was fully planned (§C27) with
-two arms. A step-0 effective-context diagnostic on the base **failed the gate** —
-the faithful base collapses at its own trained window (passkey accuracy **0.08 at
-length 4096**), so the **context-extension** arm is held **propose-only**. The
-**anneal** arm ran on-box: a low-LR 1-sqrt cooldown (2.5e-4 → 2.5e-5, ~150M tok ≈
-13% of pretrain) from the faithful base on the **premium 50/50 mix** vs an
-**iso-token FineWeb-Edu control**, 3 seeds each. The matched-decay control ate the
-"LR-decay + more tokens" confound (control ≈ base, +0.005 code BPB) — and the
-residual **data effect is real: code BPB improves +0.272 vs control (CI [+0.264,
-+0.279], significant, n=3)**, ~46% of the constant-LR data-mix effect retained
-under the anneal. English also moved slightly (+0.016, significant — the plan had
-pre-registered a null there). A same-night RULER passkey ladder (6 rungs ×
-40 paired samples, all 7 checkpoints) completed the §C25 battery: **no rung
-regresses**, both arms fix the base's anomalous trained-length dip (passkey
-0.03 → 0.40 at 4096), and the mix anneal **quadruples short-rung retrieval**
-(0.20 → 0.82 at 512). Verdict: **win** (§C25 HARD-complete + §C18
-single-variable/iso-FLOP confound check recorded in the ledger). The
-post-training SFT below predates this stage and ran on the *faithful* base.
+I continued training from the same base on either FineWeb-Edu or the 50/50
+mix. Both arms used the same learning-rate decay, roughly 150M additional
+tokens and three seeds. The mix reduced code BPB by **0.272** relative to the
+control (95% CI 0.264–0.279). This comparison holds additional training and
+the schedule constant.
+
+An initial passkey test showed poor retrieval at the existing 4,096-token
+limit, so I deferred context extension. In a follow-up across six context
+lengths and 40 paired samples per length, 4,096-token passkey accuracy rose
+from 0.03 to 0.40 in both arms. With the mix, 512-token accuracy rose from
+0.20 to 0.82. [Run records](Qwen3-0.6B/experiments/2026-06-30_qwen3-0.6b_midtrain-anneal)
 
 </details>
 
 <details>
 <summary>5. Supervised fine-tuning and response masking</summary>
 
-The faithful
-base was fine-tuned on ~125M math-reasoning tokens with **response-masked SFT**
-(3 seeds) against a **`--no_mask` continued-pretrain control** (3 seeds) on the
-*same data, budget, and config* — isolating one variable: the masking.
+I fine-tuned the original faithful base on roughly 125M math reasoning tokens
+using either a response-only loss or a full-sequence loss. Each condition
+used the same data and training budget across three seeds.
 
-- Held-out reasoning PPL improves **~18% over base** (14.13 → **11.57**), and the
-  fine-tune shows **no catastrophic forgetting** (wikitext-2, code, and FineWeb-Edu
-  all retained within the noise floor).
-- **But response-masking does *not* separate from the iso-FLOP control**
-  (SFT 11.573 vs control 11.582; masked +0.009 *sig* / full-sequence −0.006 *n.s.*
-  → **directional, not a win**). The reasoning gain comes from the *extra
-  in-domain tokens*, which the control gets too — not from the masking.
-- A naive **in-loop** metric had reported a spurious **0.68-PPL "win"**; it was an
-  eval-token confound (SFT scored response-only, the control scored all-tokens).
-  Re-scoring both arms on **one fixed held-out response-masked set** collapsed the
-  gap to **~0.01** — a clean negative result on the attribution question, and the
-  reason the iso-FLOP control existed.
+An initial 0.68 PPL gap came from scoring different tokens. On the same
+held-out responses, PPL was **11.573 vs 11.582**, compared with 14.13
+for the base. Scoring the full sequence changed the direction of the small
+difference. Both runs improved on the base, and the [comparison](Qwen3-0.6B/experiments/2026-06-27_qwen3-0.6b_sft-3seed/reasoning_verdict.json)
+doesn't establish a consistent benefit from masking.
 
 </details>
 
 <details>
 <summary>6. Reasoning with verifiable rewards</summary>
 
-A §C27 method-research pass
-**pre-registered a null**: RLVR only *sharpens* solutions a base can already sample,
-and at ~1% native math accuracy there is nothing to sharpen. We built the missing
-**decision metric** (`math-acc-v1`: exact-match **pass@1** with Wilson CI + **pass@k**
-with the Chen-2021 estimator, on decontaminated GSM8K + MATH-500) and tested it.
+I measured whether GRPO could improve exact-match accuracy after supervised
+fine-tuning. Initial pass@1 was 1.1% on GSM8K and 1.5% on levels 1–3 of
+MATH-500. With eight attempts the estimates rose to 7% and 10%, respectively.
 
-- **Phase-1 go/no-go** — the SFT'd base is **near the floor** (GSM8K pass@1 **1.1%** /
-  pass@8 7%; MATH-500-L1–3 pass@1 **1.5%** / pass@8 10%), barely clearing the
-  pre-registered GO threshold.
-- **Phase-2 GRPO** (Dr.GRPO, 300 steps) — training reward stayed **flat at ~0.9%
-  correct with no learning trend** (first-50 mean 0.0091 vs last-50 0.0080); gradient
-  did flow (~13.5/16 groups kept by DAPO dynamic sampling, mostly on the format
-  reward), but correctness never moved. The **iso-compute rejection-sampling
-  control** collected **352** verifier-correct completions (~0.9% of 38,400
-  rollouts) — too few for its masked-SFT pass to separate from the floor
-  (nominally above on pass@8, CIs overlap); a **random-reward control** trained
-  at ~0.5 mean reward (proving the pipeline works).
-- **Verdict: GRPO beats neither the SFT floor nor the random-reward gate** (pass@1
-  Wilson CIs overlap on both corpora) → **directional null, exactly as predicted**. This run provides no clear evidence of a reasoning gain from GRPO at this scale.
+During [300 steps of GRPO](Qwen3-0.6B/experiments/2026-07-02_qwen3-0.6b_grpo-phase2/verdict.json),
+the fraction of correct training responses stayed around 0.9%. A matched
+rejection-sampling control yielded 352 correct completions in 38,400 attempts.
+The pass@1 confidence intervals overlapped those of the fine-tuned baseline
+and random-reward control. This run gave no clear evidence of improved
+reasoning at this scale.
 
 </details>
 
 <details>
 <summary>7. Scaling the NorMuon comparison</summary>
 
-Study #2 isolated
-**NorMuon** (at 42M tokens) as one strand of the IMU-1 win — note its de-confound arms were
-all AdamW, so no iso-budget NorMuon-vs-architecture comparison exists. This ladder asks
-whether NorMuon's **+0.474 wikitext BPB** edge over AdamW **persists or converges with budget**. At fixed
-N=596M it sweeps the token budget — 42M (reused) + **168M** + **420M**, each
-×{NorMuon,AdamW}×**3 seeds** — varying only `--steps`. All **12 newly-trained** cells
-completed (the six 42M cells are reused from `2026-06-16_qwen3_normuon-vs-adamw`, so 18 are
-scored in total); re-scored at n=3 on 2026-07-28 after the third 420M seed (one cell per
-arm) landed.
+I compared NorMuon and AdamW at a fixed model size of 596M parameters.
+Each budget used three seeds per optimiser, for 18 runs including the
+original six at 42M tokens. A positive gap means NorMuon used fewer bits
+per byte. Intervals are 95% confidence intervals.
 
-- **The gap shrinks with budget, and both corpora agree.** wikitext-2
-  (AdamW − NorMuon, BPB): **+0.474** [+0.443, +0.505] at 42M → **+0.126**
-  [+0.089, +0.163] at 168M → **+0.072** [+0.055, +0.088] at 420M. code_py:
-  **+0.502** [+0.456, +0.547] → **+0.176** [+0.137, +0.215] → **+0.177**
-  [+0.131, +0.223]. OLS over log10(tokens) gives slope **−0.417** (r² 0.92) on
-  wikitext and **−0.342** (r² 0.84) on code → **CONVERGES** on both.
-- **Verdict: `null`** (ledger `2026-07-05_qwen3-0.6b_scaling-persistence`) — an
-  early-training speedup that converges away. Note the verdict was *also* capped by
-  construction: the §C25 `scaling` HARD battery is incomplete (no `log_rmse_r2`,
-  `holdout_extrapolation_pctdev`, `bootstrap_forecast_ci`), so `win` was unreachable
-  regardless — though the CONVERGES trend independently maps to `null` anyway.
-- **What is resolved, and what isn't.** The *slope* is resolved on both corpora; the
-  *edge at the top rung* is resolved on **code** but not on **wikitext**. All six
-  rungs remain **nominally significant** (every CI excludes 0) — "falls within the
-  noise floor" refers to the *OLS-fitted* edge at the top rung, which on wikitext is
-  0.0297 against a 0.0368 floor (`edge_resolved: false`), while on code it is 0.1255
-  against 0.0463 (`edge_resolved: true`). The code_py gap also does not shrink
-  **monotonically**: it falls 0.502 → 0.176, then ticks up to 0.177 — flat between the
-  top two rungs, a **plateau**, even though the 3-point OLS still scores `CONVERGES`
-  (a negative slope carried largely by the 42M point). A disclosed **inherited confound**
-  cuts the same way: both learning rates were tuned at the 42M horizon and never
-  re-tuned per budget, so part of the fade may be a mis-tuned-LR artifact rather than
-  true convergence. Earning more needs an 840M rung and a per-horizon LR check. This
-  is a **budget** null at fixed N=596M — it says nothing about larger N.
-See the [experiment evidence](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence/c5_evidence.json) and [scoring script](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence/score_ladder.py).
+| Corpus | 42M tokens | 168M tokens | 420M tokens |
+| --- | --- | --- | --- |
+| WikiText-2 | 0.474 [0.443, 0.505] | 0.126 [0.089, 0.163] | 0.072 [0.055, 0.088] |
+| Python code | 0.502 [0.456, 0.547] | 0.176 [0.137, 0.215] | 0.177 [0.131, 0.223] |
+
+The observed WikiText-2 gap shrank with the training budget. The code
+gap levelled off after 168M tokens. All six observed intervals exclude zero.
+At 420M tokens, the fitted WikiText-2 gap (0.0297) fell below the study's
+noise floor (0.0368), while the fitted code gap (0.1255) stayed above its
+floor (0.0463). Those fitted values differ from the observed values in the
+table.
+
+The scoring script recorded a `null` result for persistence. Both learning
+rates were tuned at 42M tokens, and the study lacked some planned checks
+for extrapolation. These runs leave open what happens with retuned rates,
+a larger training budget or a larger model.
+[Experiment evidence](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence/c5_evidence.json) · [Scoring script](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence/score_ladder.py)
 
 </details>
 
@@ -203,6 +166,35 @@ Browse the [experiment directories](Qwen3-0.6B/experiments) and [run notes](rese
 
 ## Quickstart
 
+### Check the saved results without a GPU
+
+From the repository root, this Python 3 check reads the Qwen3 comparison
+and recomputes the mid-training result from each arm's three recorded scores.
+It uses the standard library and downloads nothing.
+
+```bash
+python3 - <<'PY'
+import json
+from pathlib import Path
+from statistics import mean
+
+root = Path('Qwen3-0.6B')
+check = json.loads((root / 'builds/2026-06-08_reproduce-faithful_qwen3-0.6b/results/verify.json').read_text())
+assert check['max_abs_error'] < check['tolerance']
+assert check['hf_next_token_id'] == check['our_next_token_id']
+print("Matching next token", check['our_next_token_text'].strip())
+
+study = root / 'experiments/2026-06-30_qwen3-0.6b_midtrain-anneal/verdict.json'
+scores = json.loads(study.read_text())['corpora']['code_py']
+gain = mean(scores['control_bpb']) - mean(scores['treatment_bpb'])
+print(f"Reduction in code BPB {gain:.3f}")
+PY
+```
+
+Expect `Paris` and `0.272`. To run both models on your own machine, use the next section.
+
+### Run the models on CPU
+
 From the repository root on Linux x86-64, create a CPU environment with
 the versions in the [SmolLM2 CI workflow](.github/workflows/parity.yml).
 Each script downloads its tokenizer and official weights on the first run.
@@ -220,7 +212,7 @@ python Qwen3-0.6B/verify.py
 ```
 
 Check the reported maximum difference and the next-token prediction for
-each model. The CI workflow runs the SmolLM2 check.
+each model. Both scripts print `Architecture parity verified.` on success. CI runs the SmolLM2 check.
 
 ### Optional SmolLM2 tests and experiments
 
@@ -240,7 +232,7 @@ data. The resume and trained-model commands require a saved checkpoint.
 # Sample from the official weights via our class.
 python generate.py "Once upon a time"
 
-# A toy training run (random init, wikitext-103 demo) — proves the loop works.
+# Start a short WikiText-103 training run from random weights.
 python train.py --steps 100
 
 # Continued pretraining on TinyStories from official weights.
