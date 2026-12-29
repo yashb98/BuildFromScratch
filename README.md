@@ -1,31 +1,42 @@
 # BuildFromScratch
 
-From-scratch language-model reproductions — each built single-file from a blank
-editor, verified **bit-exact in fp32 on CPU** against the official HuggingFace weights, then
-carried forward through a multi-stage research lifecycle (pretraining-era
-architecture/optimizer/data studies → post-training) where every cross-run claim
-is held to multi-seed CIs, iso-FLOP matching, and a held-out noise floor.
+I rebuilt SmolLM2-135M and Qwen3-0.6B in PyTorch, one file per model. I loaded the same weights into my code and the Hugging Face reference, then compared the scores for every possible next token.
 
-| Path | What it is |
-|---|---|
-| [`SmolLM2-134(base)/`](SmolLM2-134(base)/) | Single-file PyTorch reproduction of [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) (134,515,008 params), verified **bit-exact in fp32 on CPU** vs the official weights (`max \|Δlogits\| = 0.0`; on GPU it is **not** bit-exact — final-logits max 4.72e-05, per-layer hidden-state max 1.95e-03 at layer 14 — see `SmolLM2-134(base)/results/comparison_with_hf.md`). Includes from-scratch training, continued pretraining on TinyStories, multi-axis parity diagnostics, in-domain vs OOD eval, and an `lm-evaluation-harness` wrapper. |
-| [`Qwen3-0.6B/`](Qwen3-0.6B/) | Single-file PyTorch reproduction of [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base), verified **bit-exact in fp32 on CPU** (`max \|Δlogits\| = 0.0`, single 5-token prompt; no GPU parity check exists for this model), then a **full research lifecycle** on top (architecture / optimizer / data / post-training, below). See [its README](Qwen3-0.6B/README.md). |
+[Run the checks](#quickstart) · [Training studies](#qwen3-training-studies) · [Qwen3 experiments](Qwen3-0.6B/README.md) · [Study PDF](research/papers/qwen3-0.6b-study/qwen3-0.6b-study.pdf)
 
-> The repo is driven by a set of **local-only** Claude Code skills (an ML-research
-> loop whose scanning, briefing, data-prep and scoring stages run autonomously,
-> while a human triggers every GPU run) and a FastAPI agent-harness showcase;
-> those are kept local and are **not** committed. What is committed is the model
-> code, the verify gates, and the experiment results below.
+## Model verification
 
-## Research lifecycle — Qwen3-0.6B
+On the prompt `The capital of France is`, the largest absolute difference between the two sets of logits was **0.0** for both models in FP32 on CPU.
 
-The reproduction is the floor, not the finish line. From the bit-exact faithful
-build, the project runs controlled, single-variable studies across the model
-lifecycle. Every headline carries BPB on ≥2 corpora, across-seed CIs, iso-FLOP
-matching, and a held-out noise floor — and is rewritten to exactly what the
-evidence supports.
+| Model | Walk through the code | Check the result |
+|---|---|---|
+| [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | [Model](SmolLM2-134%28base%29/model_full.py) · [CPU check](SmolLM2-134%28base%29/verify.py) | [CPU and GPU comparison](SmolLM2-134%28base%29/results/comparison_with_hf.md) |
+| [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base) | [Model](Qwen3-0.6B/model.py) · [CPU check](Qwen3-0.6B/verify.py) | [Five-token check and next-token IDs](Qwen3-0.6B/builds/2026-06-08_reproduce-faithful_qwen3-0.6b/results/verify.json) |
 
-**1 · Reproduction (done).** Faithful Qwen3-0.6B trained from scratch reaches val PPL
+**What changes on GPU?** For SmolLM2, the largest difference in the final logits
+was `4.72e-05`. The largest difference in the intermediate hidden states was
+`1.95e-03` at layer 14. The Qwen3 result above covers CPU only.
+
+The verification scripts require a difference below `1e-3` and the same top token. This allows small numerical differences on other runs.
+
+## Qwen3 training studies
+
+I trained Qwen3 from random weights and changed the architecture, optimiser, data and post-training recipe. The table links to the public experiment files. Lower perplexity (PPL) and fewer bits per byte (BPB) indicate better predictions on the same evaluation data.
+
+| Study | Main observation |
+| --- | --- |
+| [Reproduction](Qwen3-0.6B/experiments/2026-06-16_qwen3-0.6b_eval-faithful) | The faithful model reached 28.65 validation PPL after 1.19B tokens. The released model was evaluated on a different split. |
+| [Architecture and optimiser](Qwen3-0.6B/experiments/2026-06-18_qwen3-0.6b_imu1-deconfound-p1/verdict.json) | The IMU-1 bundle lowered FineWeb-Edu PPL from 28.65 to 23.52 at matched compute. |
+| [Data composition](Qwen3-0.6B/experiments/2026-06-26_qwen3-0.6b_data-mix-composition/verdict.json) | A 50/50 mix retained English performance and about 84% of the gain on code. |
+| [Mid-training](Qwen3-0.6B/experiments/2026-06-30_qwen3-0.6b_midtrain-anneal/verdict.json) | Changing the data mix during learning-rate decay improved code BPB by 0.272 over the control. |
+| [Supervised fine-tuning](Qwen3-0.6B/experiments/2026-06-27_qwen3-0.6b_sft-3seed/reasoning_verdict.json) | On a shared evaluation set, masked and unmasked training differed by only 0.009 PPL. |
+| [Reasoning with GRPO](Qwen3-0.6B/experiments/2026-07-02_qwen3-0.6b_grpo-phase2/verdict.json) | After 300 steps, pass@1 showed no clear improvement over the fine-tuned baseline. |
+| [NorMuon and AdamW](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence) | From 42M to 420M tokens, the WikiText-2 gap fell from 0.474 to 0.072 BPB. The code gap levelled off. |
+
+<details>
+<summary>1. Reproduction and evaluation splits</summary>
+
+The faithful Qwen3-0.6B model trained from scratch reaches val PPL
 **28.65** at 1.19B tokens, against **13.40** for the released Base (our own eval of it)
 using **~30,000× less data** (1.19B vs 36T tokens). The implied **2.14×** ratio is
 **cross-cache** — 28.65 was scored on the 1.19B run's val tail, 13.40 on the 131M run's
@@ -33,7 +44,12 @@ tail, and no same-cache score for the released model exists on disk — so read 
 indicative, not as a measured gap. The earlier 131M-token probe *is* same-cache: 46.31
 vs 13.40 = **3.46×** with ~275,000× less data.
 
-**2 · Architecture + optimizer — the "IMU-1" study (done).** A three-build
+</details>
+
+<details>
+<summary>2. Architecture and optimiser controls</summary>
+
+A three-build
 experiment (faithful baseline / modernized *IMU-1* bundle / exploratory
 *partial-RoPE*) applies recent 2026 papers at matched compute. The modernized
 **IMU-1 bundle beat the faithful baseline by 17.9%** (FineWeb-Edu PPL **23.52 vs
@@ -49,10 +65,20 @@ strand **fades with budget** — the ladder in §7 returns `null`: the wikitext 
 the top rung (0.0297) lands inside the 0.0368 noise floor. On code the gap plateaus at
 +0.177 and its fitted edge (0.1255 vs a 0.0463 floor) is still resolved.
 
-**3 · Data composition (done).** A pretraining data-mix curve found a **50/50
+</details>
+
+<details>
+<summary>3. Data composition</summary>
+
+A pretraining data-mix curve found a **50/50
 mix** to be best-of-both — it keeps English while capturing ~84% of the code win.
 
-**4 · Mid-training (done, 2026-07-01).** The stage was fully planned (§C27) with
+</details>
+
+<details>
+<summary>4. Mid-training and context length</summary>
+
+The stage was fully planned (§C27) with
 two arms. A step-0 effective-context diagnostic on the base **failed the gate** —
 the faithful base collapses at its own trained window (passkey accuracy **0.08 at
 length 4096**), so the **context-extension** arm is held **propose-only**. The
@@ -71,7 +97,12 @@ regresses**, both arms fix the base's anomalous trained-length dip (passkey
 single-variable/iso-FLOP confound check recorded in the ledger). The
 post-training SFT below predates this stage and ran on the *faithful* base.
 
-**5 · Post-training — SFT vs iso-FLOP control (done, 2026-06-30).** The faithful
+</details>
+
+<details>
+<summary>5. Supervised fine-tuning and response masking</summary>
+
+The faithful
 base was fine-tuned on ~125M math-reasoning tokens with **response-masked SFT**
 (3 seeds) against a **`--no_mask` continued-pretrain control** (3 seeds) on the
 *same data, budget, and config* — isolating one variable: the masking.
@@ -89,7 +120,12 @@ base was fine-tuned on ~125M math-reasoning tokens with **response-masked SFT**
   gap to **~0.01** — a clean negative result on the attribution question, and the
   reason the iso-FLOP control existed.
 
-**6 · Reasoning RL — RLVR / GRPO (done, 2026-07-05).** A §C27 method-research pass
+</details>
+
+<details>
+<summary>6. Reasoning with verifiable rewards</summary>
+
+A §C27 method-research pass
 **pre-registered a null**: RLVR only *sharpens* solutions a base can already sample,
 and at ~1% native math accuracy there is nothing to sharpen. We built the missing
 **decision metric** (`math-acc-v1`: exact-match **pass@1** with Wilson CI + **pass@k**
@@ -107,11 +143,14 @@ with the Chen-2021 estimator, on decontaminated GSM8K + MATH-500) and tested it.
   (nominally above on pass@8, CIs overlap); a **random-reward control** trained
   at ~0.5 mean reward (proving the pipeline works).
 - **Verdict: GRPO beats neither the SFT floor nor the random-reward gate** (pass@1
-  Wilson CIs overlap on both corpora) → **directional null, exactly as predicted**.
-  The reasoning capability lives in SFT/distillation, not RL at this scale — the gate
-  saved a multi-seed cohort before it was spent.
+  Wilson CIs overlap on both corpora) → **directional null, exactly as predicted**. This run provides no clear evidence of a reasoning gain from GRPO at this scale.
 
-**7 · Scaling persistence of the NorMuon win (first 10 cells done 2026-07-12; the two 420M seed-2 cells 2026-07-25/26; re-scored at n=3 2026-07-28).** Study #2 isolated
+</details>
+
+<details>
+<summary>7. Scaling the NorMuon comparison</summary>
+
+Study #2 isolated
 **NorMuon** (at 42M tokens) as one strand of the IMU-1 win — note its de-confound arms were
 all AdamW, so no iso-budget NorMuon-vs-architecture comparison exists. This ladder asks
 whether NorMuon's **+0.474 wikitext BPB** edge over AdamW **persists or converges with budget**. At fixed
@@ -145,45 +184,59 @@ arm) landed.
   re-tuned per budget, so part of the fade may be a mis-tuned-LR artifact rather than
   true convergence. Earning more needs an 840M rung and a per-horizon LR check. This
   is a **budget** null at fixed N=596M — it says nothing about larger N.
-- Read it as: NorMuon looks like an **early-training speedup that converges away** —
-  exactly what IMU-1's own Limitation #3 warned it might be. Numbers:
-  `experiments/2026-07-05_qwen3-0.6b_scaling-persistence/verdict.json`.
+See the [experiment evidence](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence/c5_evidence.json) and [scoring script](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence/score_ladder.py).
 
-> **GB10 thermal-survival note (2026-07-08→10).** The 420M rungs surfaced a hardware
-> reality: under sustained load in warm ambient the unified Grace-Blackwell package
-> **overheats to 92–94 °C with the GPU thermal-throttling**, which had been silently
-> hard-locking the whole box mid-run (a ~16–18 h rung could never finish, restarting
-> from step 0 each crash). The run is now **crash-survivable**: `train_ablation.py`
-> checkpoints full training state (model + both optimizers + step + RNG, atomic+fsync)
-> every 100 steps and **auto-resumes** from it; `sentinel.py watch` gained a **thermal
-> kill-switch** (SIGTERM at ≥90 °C or a hardware throttle flag — which also *prevents*
-> the hard-locks by shedding load before the box wedges); a dense `thermal_log.py`
-> records the full temperature envelope; and `run_ladder.sh` loops-until-done behind a
-> cool-down gate, backed by an `@reboot` auto-resume (`boot_resume.sh`). Net: the
-> multi-day ladder now survives each thermal event by losing ≤~15 min (one checkpoint
-> interval) instead of a whole rung. **It worked:** a 2026-07-09 hot spell had left the
-> ladder stuck at 4/10 cells missing with no net progress, and the four 420M rungs then
-> finished 2026-07-10→12 *through* repeated thermal kills. Cooling the box's ambient is the high-leverage
-> throughput fix — cooling *time* after a kill is only ~10–30 s; it's the ~3 min reheat
-> to 90 °C under warm ambient that throttles daytime throughput.
+</details>
 
-Each study lives under `Qwen3-0.6B/experiments/<YYYY-MM-DD>_<model>_<slug>/` with
-its methodology (`c5_evidence.json`), results (`verdict.json` /
-`reasoning_verdict.json`), and a per-run record in `research/ledger/runs/`.
+<details>
+<summary>Running long experiments on the NVIDIA GB10</summary>
 
-## Quickstart — the SmolLM2 reproduction
+During the 420M-token runs, I observed temperatures of 92–94 °C, GPU throttling and system lockups. Restarting from step zero could cost 16–18 hours of work.
+
+I added checkpoints every 100 steps for the model, both optimisers, the step counter and random-number state. A watchdog stopped the run at 90 °C or a hardware throttle signal. After the system cooled, the launcher resumed from the latest checkpoint. That limited lost progress to roughly 15 minutes per interruption on this workload.
+
+The [run script](Qwen3-0.6B/experiments/2026-07-05_qwen3-0.6b_scaling-persistence/run_ladder.sh) records how I ran the experiment. Some automation depends on my local environment.
+
+</details>
+
+Browse the [experiment directories](Qwen3-0.6B/experiments) and [run notes](research/ledger/runs) for methods and logs. The research automation and FastAPI showcase run locally.
+
+## Quickstart
+
+From the repository root on Linux x86-64, create a CPU environment with
+the versions in the [SmolLM2 CI workflow](.github/workflows/parity.yml).
+Each script downloads its tokenizer and official weights on the first run.
+Run Python with assertions enabled.
 
 ```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+  'torch==2.11.0+cpu' 'transformers==5.8.0' 'safetensors==0.7.0' 'accelerate==1.13.0'
+
+python "SmolLM2-134(base)/verify.py"
+python Qwen3-0.6B/verify.py
+```
+
+Check the reported maximum difference and the next-token prediction for
+each model. The CI workflow runs the SmolLM2 check.
+
+### Optional SmolLM2 tests and experiments
+
+Install the extra [project dependencies](SmolLM2-134%28base%29/pyproject.toml)
+in the same environment, then switch to the SmolLM2 directory.
+
+```bash
+python -m pip install 'pytest==9.0.3' 'datasets==4.8.5' 'numpy==2.4.4'
 cd "SmolLM2-134(base)"
+python -m pytest tests/ -v
+```
 
-# Install pinned dependencies that produced the 0.0 logit-diff result.
-pip install -e .                # or: pip install -r requirements.txt
+Choose an experiment below. Training and evaluation may download additional
+data. The resume and trained-model commands require a saved checkpoint.
 
-# Architecture parity gate (the non-negotiable test before training).
-pytest tests/ -v
-# or, the script form:
-python verify.py
-
+```bash
 # Sample from the official weights via our class.
 python generate.py "Once upon a time"
 
@@ -193,18 +246,17 @@ python train.py --steps 100
 # Continued pretraining on TinyStories from official weights.
 python train_tinystories.py --token_budget 10_000_000     # ~10M tokens for a quick run
 
-# Resume a run that died:
+# Resume a run that stopped early.
 python train_tinystories.py --resume checkpoint_tinystories.pt --token_budget 100_000_000
 
-# Standardized benchmarks (lm-evaluation-harness wrapper):
-pip install lm-eval
+# Standardized benchmarks (lm-evaluation-harness wrapper).
+python -m pip install 'lm-eval>=0.4.4'
 bash scripts/run_lm_eval.sh                          # base only
 bash scripts/run_lm_eval.sh checkpoint_tinystories.pt # base + trained
 ```
 
-The Qwen3-0.6B reproduction has the same shape — `cd Qwen3-0.6B && python verify.py`
-runs its bit-exact parity gate. See each subproject's `README.md` for the full
-architectural walkthrough, design-decision narrative, and reproduction recipe.
+For implementation notes and training recipes, see
+[SmolLM2](SmolLM2-134%28base%29/README.md) and [Qwen3](Qwen3-0.6B/README.md).
 
 ## Repository layout
 
@@ -225,7 +277,7 @@ BuildFromScratch/
 │   ├── proof.ipynb / results.ipynb
 │   └── README.md                  # the long-form architecture/recipe doc
 ├── Qwen3-0.6B/                    # the Qwen3-0.6B reproduction + lifecycle studies
-│   ├── model.py                  # the architecture, one file — verified bit-exact vs HF
+│   ├── model.py                  # single-file architecture, checked in FP32 on CPU
 │   ├── verify.py                 # parity gate
 │   ├── builds/                   # faithful / modernized (IMU-1) / exploratory (partial-RoPE)
 │   ├── experiments/              # single-variable studies (arch / optimizer / data / post-training)
